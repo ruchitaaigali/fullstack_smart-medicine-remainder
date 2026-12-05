@@ -7,6 +7,7 @@ const medicineTypes = new Set(['tablet', 'capsule', 'syrup', 'injection', 'drops
 const foodRelations = new Set(['any', 'before_food', 'after_food'])
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
+const maxReminderTimes = 6
 
 function invalidDate(value) {
   if (typeof value !== 'string' || !datePattern.test(value)) return true
@@ -116,6 +117,96 @@ async function createMedicine(req, res) {
   })
 }
 
+async function updateMedicine(req, res) {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: 'Invalid medicine ID.' })
+  }
+
+  const validationMessage = validateMedicine(req.body)
+  if (validationMessage) return res.status(400).json({ message: validationMessage })
+
+  const medicine = await Medicine.findOne({ _id: req.params.id, owner: req.user._id })
+  if (!medicine) return res.status(404).json({ message: 'Medicine not found.' })
+
+  const existingReminders = await Reminder.find({
+    owner: req.user._id,
+    medicine: medicine._id,
+  }).sort({ time: 1 })
+  const existingByTime = new Map(existingReminders.map((reminder) => [reminder.time, reminder]))
+  const newTimes = req.body.times.filter((time) => !existingByTime.has(time))
+  let createdReminders = []
+
+  if (newTimes.length) {
+    try {
+      createdReminders = await Reminder.insertMany(
+        newTimes.map((time) => ({
+          owner: req.user._id,
+          medicine: medicine._id,
+          time,
+          enabled: true,
+        })),
+      )
+    } catch (error) {
+      if (error.code === 11000) {
+        return res.status(409).json({ message: 'One or more reminder times already exist for this medicine.' })
+      }
+      throw error
+    }
+  }
+
+  medicine.name = req.body.name.trim()
+  medicine.dosage = req.body.dosage.trim()
+  medicine.type = req.body.type
+  medicine.startDate = new Date(`${req.body.startDate}T00:00:00.000Z`)
+  medicine.endDate = req.body.endDate ? new Date(`${req.body.endDate}T00:00:00.000Z`) : null
+  medicine.foodRelation = req.body.foodRelation || 'any'
+  medicine.instructions = typeof req.body.instructions === 'string' ? req.body.instructions.trim() : ''
+  await medicine.save()
+
+  const requestedTimes = new Set(req.body.times)
+  const removedReminders = existingReminders.filter((reminder) => !requestedTimes.has(reminder.time))
+  const removedReminderIds = removedReminders.map((reminder) => reminder._id)
+  if (removedReminderIds.length) {
+    await ReminderEvent.deleteMany({
+      owner: req.user._id,
+      reminder: { $in: removedReminderIds },
+      status: { $in: ['upcoming', 'due', 'snoozed'] },
+    })
+    await Reminder.deleteMany({
+      owner: req.user._id,
+      medicine: medicine._id,
+      _id: { $in: removedReminderIds },
+    })
+  }
+
+  const outsideDateRange = [{ localDate: { $lt: req.body.startDate } }]
+  if (req.body.endDate) outsideDateRange.push({ localDate: { $gt: req.body.endDate } })
+  await ReminderEvent.deleteMany({
+    owner: req.user._id,
+    medicine: medicine._id,
+    status: { $in: ['upcoming', 'due', 'snoozed'] },
+    $or: outsideDateRange,
+  })
+
+  const reminders = [
+    ...existingReminders.filter((reminder) => requestedTimes.has(reminder.time)),
+    ...createdReminders,
+  ].sort((left, right) => left.time.localeCompare(right.time))
+
+  res.json({
+    medicine: {
+      ...medicine.toObject(),
+      id: medicine._id.toString(),
+      reminders: reminders.map((reminder) => ({
+        id: reminder._id.toString(),
+        time: reminder.time,
+        enabled: reminder.enabled,
+        createdAt: reminder.createdAt ? reminder.createdAt.toISOString() : null,
+      })),
+    },
+  })
+}
+
 async function deleteMedicine(req, res) {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ message: 'Invalid medicine ID.' })
@@ -127,6 +218,50 @@ async function deleteMedicine(req, res) {
   await ReminderEvent.deleteMany({ medicine: medicine._id, owner: req.user._id })
   await Reminder.deleteMany({ medicine: medicine._id, owner: req.user._id })
   res.json({ message: 'Medicine, reminders, and reminder history were deleted.' })
+}
+
+async function addReminderTime(req, res) {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: 'Invalid medicine ID.' })
+  }
+  if (typeof req.body?.time !== 'string' || !timePattern.test(req.body.time)) {
+    return res.status(400).json({ message: 'Reminder time must use the 24-hour HH:MM format.' })
+  }
+
+  const medicine = await Medicine.findOne({ _id: req.params.id, owner: req.user._id }).select('_id')
+  if (!medicine) return res.status(404).json({ message: 'Medicine not found.' })
+
+  const reminders = await Reminder.find({ medicine: medicine._id, owner: req.user._id }).select('time')
+  if (reminders.some((reminder) => reminder.time === req.body.time)) {
+    return res.status(409).json({ message: 'That reminder time is already saved for this medicine.' })
+  }
+  if (reminders.length >= maxReminderTimes) {
+    return res.status(409).json({ message: `A medicine can have at most ${maxReminderTimes} reminder times.` })
+  }
+
+  let reminder
+  try {
+    reminder = await Reminder.create({
+      owner: req.user._id,
+      medicine: medicine._id,
+      time: req.body.time,
+      enabled: true,
+    })
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'That reminder time is already saved for this medicine.' })
+    }
+    throw error
+  }
+
+  res.status(201).json({
+    reminder: {
+      id: reminder._id.toString(),
+      time: reminder.time,
+      enabled: reminder.enabled,
+      createdAt: reminder.createdAt ? reminder.createdAt.toISOString() : null,
+    },
+  })
 }
 
 async function setReminderState(req, res) {
@@ -155,4 +290,12 @@ async function setReminderState(req, res) {
   res.json({ medicineId: medicine._id.toString(), enabled: req.body.enabled })
 }
 
-module.exports = { listMedicines, createMedicine, deleteMedicine, setReminderState, validateMedicine }
+module.exports = {
+  listMedicines,
+  createMedicine,
+  updateMedicine,
+  deleteMedicine,
+  addReminderTime,
+  setReminderState,
+  validateMedicine,
+}

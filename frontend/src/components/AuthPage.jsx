@@ -1,53 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  googleSignIn,
-  mockGoogleSignIn,
   loginAccount,
   registerAccount,
   resendEmailVerification,
   requestPasswordReset,
   resetPassword,
-  verifyEmailOtp,
+  verifyEmailToken,
   verifyPasswordResetOtp,
 } from '../services/api.js'
 import Icon from './Icon.jsx'
 import './AuthPage.css'
 
-let googleIdentityPromise
-
-function loadGoogleIdentity() {
-  if (window.google?.accounts?.id) {
-    return Promise.resolve(window.google.accounts.id)
-  }
-  if (!googleIdentityPromise) {
-    googleIdentityPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = 'https://accounts.google.com/gsi/client'
-      script.async = true
-      script.defer = true
-      script.onload = () => {
-        if (window.google?.accounts?.id) resolve(window.google.accounts.id)
-        else reject(new Error('Google Sign-In could not be initialized.'))
-      }
-      script.onerror = () => {
-        googleIdentityPromise = null
-        reject(new Error('Google Sign-In could not load. Check your internet connection and try again.'))
-      }
-      document.head.appendChild(script)
-    })
-  }
-  return googleIdentityPromise
-}
-
 function getResetToken() {
   return new URLSearchParams(window.location.search).get('resetToken') || ''
 }
 
+function getEmailVerificationLink() {
+  const hash = new URLSearchParams(window.location.hash.slice(1))
+  return {
+    token: hash.get('verify-email') || '',
+    email: hash.get('email') || '',
+  }
+}
+
 function AuthPage({ onAuthenticated, initialError }) {
   const resetToken = getResetToken()
-  const [mode, setMode] = useState(resetToken ? 'reset' : 'login')
+  const verificationLink = getEmailVerificationLink()
+  const verificationToken = verificationLink.token
+  const [mode, setMode] = useState(() => (
+    verificationToken ? 'verifyingEmail' : resetToken ? 'reset' : 'login'
+  ))
   const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(verificationLink.email)
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -59,15 +43,13 @@ function AuthPage({ onAuthenticated, initialError }) {
   const [success, setSuccess] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [resendSeconds, setResendSeconds] = useState(0)
-  const googleButtonRef = useRef(null)
-  const googleHandlerRef = useRef(null)
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
+  const verificationRequest = useRef(null)
   const isRegister = mode === 'register'
   const isLogin = mode === 'login'
   const isEmailVerification = mode === 'verifyEmail'
+  const isVerifyingEmail = mode === 'verifyingEmail'
   const isPasswordResetOtp = mode === 'verifyResetOtp'
-  const isOtpStep = isEmailVerification || isPasswordResetOtp
-  const isGoogleVisible = isLogin || isRegister
+  const isOtpStep = isPasswordResetOtp
 
   useEffect(() => {
     if (!resendSeconds) return undefined
@@ -77,61 +59,34 @@ function AuthPage({ onAuthenticated, initialError }) {
     return () => window.clearTimeout(timer)
   }, [resendSeconds])
 
-  async function handleGoogleCredential(credentialResponse) {
-    if (!credentialResponse.credential) {
-      setError('Google did not return a sign-in credential. Please try again.')
-      return
-    }
-    setError('')
-    setSubmitting(true)
-    try {
-      const result = await googleSignIn(credentialResponse.credential)
-      onAuthenticated(result, rememberMe, 'login')
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
   useEffect(() => {
-    googleHandlerRef.current = handleGoogleCredential
-  })
+    if (!verificationToken) return undefined
 
-  useEffect(() => {
-    if (!isGoogleVisible || !googleClientId) return undefined
-    const buttonElement = googleButtonRef.current
-    if (!buttonElement) return undefined
+    if (verificationRequest.current?.token !== verificationToken) {
+      verificationRequest.current = {
+        token: verificationToken,
+        promise: verifyEmailToken({ token: verificationToken }),
+      }
+    }
+
     let active = true
-
-    loadGoogleIdentity()
-      .then((identity) => {
+    verificationRequest.current.promise
+      .then((result) => {
         if (!active) return
-        identity.initialize({
-          client_id: googleClientId,
-          callback: (response) => {
-            if (active) googleHandlerRef.current?.(response)
-          },
-        })
-        const width = Math.min(360, Math.floor(buttonElement.getBoundingClientRect().width))
-        identity.renderButton(buttonElement, {
-          theme: 'outline',
-          size: 'large',
-          text: 'continue_with',
-          shape: 'rectangular',
-          logo_alignment: 'left',
-          width,
-        })
+        window.history.replaceState({}, '', window.location.pathname)
+        setMode('login')
+        setError('')
+        setSuccess(result.message || 'Your email has been verified. You can now sign in.')
       })
-      .catch((loadError) => {
-        if (active) setError(loadError.message)
+      .catch((requestError) => {
+        if (!active) return
+        window.history.replaceState({}, '', window.location.pathname)
+        setMode('verifyEmail')
+        setError(requestError.message)
       })
 
-    return () => {
-      active = false
-      buttonElement.replaceChildren()
-    }
-  }, [googleClientId, isGoogleVisible])
+    return () => { active = false }
+  }, [verificationToken])
 
   function changeMode(nextMode) {
     setMode(nextMode)
@@ -145,19 +100,6 @@ function AuthPage({ onAuthenticated, initialError }) {
     setShowPassword(false)
   }
 
-  async function handleUnconfiguredGoogleClick() {
-    setError('')
-    setSubmitting(true)
-    try {
-      const result = await mockGoogleSignIn()
-      onAuthenticated(result, rememberMe, 'login')
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
   function showVerification(modeToShow, emailAddress, retryAfterSeconds = 30) {
     setEmail(emailAddress)
     setOtp('')
@@ -167,6 +109,7 @@ function AuthPage({ onAuthenticated, initialError }) {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (isEmailVerification || isVerifyingEmail) return
     setError('')
     setSuccess('')
 
@@ -186,9 +129,6 @@ function AuthPage({ onAuthenticated, initialError }) {
         const result = await requestPasswordReset({ email: email.trim() })
         showVerification('verifyResetOtp', email.trim(), 30)
         setSuccess(result.message)
-      } else if (isEmailVerification) {
-        const result = await verifyEmailOtp({ email: email.trim(), otp })
-        onAuthenticated(result, rememberMe, 'login')
       } else if (isPasswordResetOtp) {
         const result = await verifyPasswordResetOtp({ email: email.trim(), otp })
         setPasswordResetToken(result.resetToken)
@@ -223,7 +163,7 @@ function AuthPage({ onAuthenticated, initialError }) {
           : await loginAccount({ email, password })
         if (mode === 'register') {
           showVerification('verifyEmail', email.trim(), 30)
-          setSuccess(result.message)
+          setSuccess(result.message || 'Verification email sent successfully!')
         } else {
           onAuthenticated(result, rememberMe, mode)
         }
@@ -271,7 +211,8 @@ function AuthPage({ onAuthenticated, initialError }) {
     login: 'Welcome back',
     register: 'Create your account',
     forgot: 'Reset your password',
-    verifyEmail: 'Verify your email',
+    verifyEmail: 'Check your inbox',
+    verifyingEmail: 'Verifying your email',
     verifyResetOtp: 'Check your email',
     resetOtpPassword: 'Choose a new password',
     reset: 'Choose a new password',
@@ -280,7 +221,8 @@ function AuthPage({ onAuthenticated, initialError }) {
     login: 'Your daily care routine is just a sign-in away.',
     register: 'A calmer, more organized health routine starts here.',
     forgot: 'We’ll email you a secure, one-time password reset code.',
-    verifyEmail: 'Enter the 6-digit code we sent to finish creating your account.',
+    verifyEmail: 'Open the secure verification link we sent to finish creating your account.',
+    verifyingEmail: 'Please wait while we confirm your secure verification link.',
     verifyResetOtp: 'Enter the 6-digit code we sent to verify your password reset.',
     resetOtpPassword: 'Choose a strong password you have not used before.',
     reset: 'Choose a strong password you have not used before.',
@@ -340,7 +282,12 @@ function AuthPage({ onAuthenticated, initialError }) {
             <span className="auth-kicker">{isRegister ? 'GET STARTED' : isLogin ? 'YOUR HEALTH SPACE' : 'ACCOUNT SECURITY'}</span>
             <h2>{heading}</h2>
             <p>{description}</p>
-            {isOtpStep && <p className="auth-destination">Code sent to <strong>{email}</strong></p>}
+            {(isEmailVerification || isOtpStep) && (
+              <p className="auth-destination">
+                {isEmailVerification ? 'Verification link sent to ' : 'Code sent to '}
+                <strong>{email}</strong>
+              </p>
+            )}
           </div>
 
           {(isLogin || isRegister) && (
@@ -428,37 +375,26 @@ function AuthPage({ onAuthenticated, initialError }) {
               </div>
             )}
 
+            {isVerifyingEmail && <p className="auth-message" role="status">Checking your verification link…</p>}
             {error && <p className="auth-message auth-message-error" role="alert">{error}</p>}
             {success && <p className="auth-message auth-message-success" role="status">{success}</p>}
 
-            <button className="auth-submit" disabled={submitting} type="submit">
-              <span>{submitting ? 'Please wait…' : isLogin ? 'Sign in securely' : isRegister ? 'Create my account' : mode === 'forgot' ? 'Send reset code' : isOtpStep ? 'Verify code' : 'Update password'}</span>
-              {!submitting && <span aria-hidden="true">→</span>}
-            </button>
+            {!isEmailVerification && !isVerifyingEmail && (
+              <button className="auth-submit" disabled={submitting} type="submit">
+                <span>{submitting ? 'Please wait…' : isLogin ? 'Sign in securely' : isRegister ? 'Create my account' : mode === 'forgot' ? 'Send reset code' : isOtpStep ? 'Verify code' : 'Update password'}</span>
+                {!submitting && <span aria-hidden="true">→</span>}
+              </button>
+            )}
           </form>
 
-          {isGoogleVisible && (
-            <div className="google-auth">
-              <div className="auth-divider"><span>OR</span></div>
-              {googleClientId ? (
-                <div className="google-button-container" ref={googleButtonRef} />
-              ) : (
-                <>
-                  <button className="google-fallback-button" disabled={submitting} onClick={handleUnconfiguredGoogleClick} type="button">
-                    <svg aria-hidden="true" viewBox="0 0 48 48">
-                      <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11c-.5 2.5-2 4.6-4.2 6l6.7 5.2c3.9-3.6 6.1-8.8 6.1-14.9z" />
-                      <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.8l-6.7-5.2c-1.9 1.3-4.2 2-6.8 2-5.2 0-9.6-3.5-11.2-8.2l-7 5.4C9.2 39.6 16.1 44 24 44z" />
-                      <path fill="#FBBC05" d="M12.8 27.8a12 12 0 0 1 0-7.6l-7-5.4a20 20 0 0 0 0 18.4l7-5.4z" />
-                      <path fill="#EA4335" d="M24 12c3 0 5.7 1 7.8 3l5.9-5.9C34.1 5.8 29.4 4 24 4 16.1 4 9.2 8.4 5.8 14.8l7 5.4C14.4 15.5 18.8 12 24 12z" />
-                    </svg>
-                    <span>Continue with Google</span>
-                  </button>
-                  <p className="google-config-message">Local demo account: mock-google-local@example.test. This does not sign in to Google.</p>
-                </>
-              )}
-            </div>
+          {isEmailVerification && (
+            <p className="auth-switch-copy auth-resend-copy">
+              Didn’t receive the email?{' '}
+              <button disabled={submitting || resendSeconds > 0} onClick={handleResendCode} type="button">
+                {resendSeconds > 0 ? `Resend in ${resendSeconds}s` : 'Resend verification email'}
+              </button>
+            </p>
           )}
-
           {isOtpStep && (
             <p className="auth-switch-copy auth-resend-copy">
               Didn’t receive a code?{' '}
@@ -469,7 +405,7 @@ function AuthPage({ onAuthenticated, initialError }) {
           )}
           {isLogin && <p className="auth-switch-copy">New to Medinest? <button onClick={() => changeMode('register')} type="button">Create an account</button></p>}
           {isRegister && <p className="auth-switch-copy">Already have an account? <button onClick={() => changeMode('login')} type="button">Sign in</button></p>}
-          {(mode === 'forgot' || isReset || isOtpStep) && <p className="auth-switch-copy"><button onClick={() => changeMode('login')} type="button">← Back to sign in</button></p>}
+          {(mode === 'forgot' || isReset || isOtpStep || isEmailVerification) && <p className="auth-switch-copy"><button onClick={() => changeMode('login')} type="button">← Back to sign in</button></p>}
 
           <div className="auth-secure-note"><Icon name="shield" size={15} /><span>Passwords are securely hashed. Your health data stays private.</span></div>
         </div>

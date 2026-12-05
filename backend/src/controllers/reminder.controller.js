@@ -3,8 +3,10 @@ const Reminder = require('../models/Reminder')
 const ReminderEvent = require('../models/ReminderEvent')
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
+const reminderTimeZone = 'Asia/Kolkata'
 const missedAfterMs = 60 * 60 * 1000
-const snoozeForMs = 5 * 60 * 1000
+const defaultSnoozeMinutes = 5
+const allowedSnoozeMinutes = new Set([5, 10])
 
 function isValidLocalDate(value) {
   if (typeof value !== 'string' || !datePattern.test(value)) return false
@@ -94,11 +96,13 @@ function validateOccurrenceRequest(body) {
   if (typeof body.timeZone !== 'string' || body.timeZone.length > 64) {
     return 'Provide a valid time zone.'
   }
-
   try {
     new Intl.DateTimeFormat('en', { timeZone: body.timeZone }).format(new Date())
   } catch {
     return 'Provide a valid time zone.'
+  }
+  if (body.timeZone !== reminderTimeZone) {
+    return `Reminder schedules must use ${reminderTimeZone}.`
   }
 
   const occurrenceKeys = new Set()
@@ -247,11 +251,15 @@ async function updateEventStatus(req, res) {
   if (!['taken', 'snooze', 'skip'].includes(action)) {
     return res.status(400).json({ message: 'Choose taken, snooze, or skip.' })
   }
+  const snoozeMinutes = req.body?.snoozeMinutes ?? defaultSnoozeMinutes
+  if (action === 'snooze' && !allowedSnoozeMinutes.has(snoozeMinutes)) {
+    return res.status(400).json({ message: 'Choose a snooze duration of 5 or 10 minutes.' })
+  }
 
   const now = new Date()
   const update = action === 'snooze'
     ? {
-        $set: { status: 'snoozed', nextDueAt: new Date(now.getTime() + snoozeForMs), resolution: null, resolvedAt: null },
+        $set: { status: 'snoozed', nextDueAt: new Date(now.getTime() + snoozeMinutes * 60 * 1000), resolution: null, resolvedAt: null },
         $inc: { snoozeCount: 1 },
       }
     : {

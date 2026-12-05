@@ -34,6 +34,37 @@ test('API root lists available endpoints', async (t) => {
   assert.equal(response.status, 200)
   assert.equal(body.service, 'smart-medicine-reminder-api')
   assert.equal(body.endpoints.medicines, 'GET /api/medicines (requires a Bearer token)')
+  assert.equal(body.endpoints.verifyEmail, 'POST /api/auth/verify-email')
+  assert.equal(body.endpoints.resendEmailVerification, 'POST /api/auth/resend-verification')
+})
+
+test('email verification uses the documented API paths without duplicate legacy routes', async (t) => {
+  const server = app.listen(0)
+  await new Promise((resolve) => server.once('listening', resolve))
+  t.after(() => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  }))
+
+  const { port } = server.address()
+  const verifyResponse = await fetch(`http://127.0.0.1:${port}/api/auth/verify-email`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: 'a'.repeat(64) }),
+  })
+  const resendResponse = await fetch(`http://127.0.0.1:${port}/api/auth/resend-verification`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'person@example.com' }),
+  })
+  const legacyResponse = await fetch(`http://127.0.0.1:${port}/api/auth/email/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: 'a'.repeat(64) }),
+  })
+
+  assert.equal(verifyResponse.status, 503)
+  assert.equal(resendResponse.status, 503)
+  assert.equal(legacyResponse.status, 404)
 })
 
 test('database-backed endpoints return a clear service-unavailable response without MongoDB', async (t) => {

@@ -25,7 +25,7 @@ const otpRequestLimiter = rateLimit({
   limit: 5,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  message: { message: 'Too many code requests. Wait 15 minutes and try again.' },
+  message: { message: 'Too many verification requests. Wait 15 minutes and try again.' },
 })
 const otpVerificationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -61,8 +61,8 @@ router.post('/register', otpRequestLimiter, requireDatabase, asyncHandler(regist
 router.post('/login', requireDatabase, asyncHandler(login))
 router.post('/google', googleSignInLimiter, requireDatabase, asyncHandler(googleLogin))
 router.post('/google/mock', googleSignInLimiter, requireMockGoogleAuth, requireDatabase, asyncHandler(mockGoogleLogin))
-router.post('/email/verification/resend', otpRequestLimiter, requireDatabase, asyncHandler(resendEmailVerification))
-router.post('/email/verify', otpVerificationLimiter, requireDatabase, asyncHandler(verifyEmail))
+router.post('/resend-verification', otpRequestLimiter, requireDatabase, asyncHandler(resendEmailVerification))
+router.post('/verify-email', otpVerificationLimiter, requireDatabase, asyncHandler(verifyEmail))
 router.post('/password/forgot', otpRequestLimiter, requireDatabase, asyncHandler(requestPasswordReset))
 router.post('/password/verify', otpVerificationLimiter, requireDatabase, asyncHandler(verifyPasswordResetOtp))
 router.post('/password/reset', requireDatabase, asyncHandler(resetPassword))

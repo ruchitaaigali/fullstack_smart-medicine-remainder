@@ -4,12 +4,10 @@ const jwt = require('jsonwebtoken')
 const { OAuth2Client } = require('google-auth-library')
 const User = require('../models/User')
 const { isMockGoogleAuthEnabled } = require('../config/googleAuth')
-const {
-  isMailConfigured,
-  sendOtpEmail,
-} = require('../config/mailer')
+const mailer = require('../config/mailer')
 
 const PASSWORD_RESET_TTL_MS = 15 * 60 * 1000
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000
 const OTP_TTL_MS = 5 * 60 * 1000
 const OTP_RESEND_COOLDOWN_MS = 30 * 1000
 const OTP_MAX_ATTEMPTS = 5
@@ -72,6 +70,37 @@ function issueOtp(user, flow, secret = process.env.JWT_SECRET, now = new Date())
   user[fields.attempts] = 0
   user[fields.lastSent] = now
   return otp
+}
+
+function generateVerificationToken() {
+  return crypto.randomBytes(32).toString('hex')
+}
+
+function hashVerificationToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex')
+}
+
+function issueEmailVerificationToken(user, now = new Date()) {
+  const token = generateVerificationToken()
+  user.emailVerificationTokenHash = hashVerificationToken(token)
+  user.emailVerificationTokenExpiresAt = new Date(now.getTime() + EMAIL_VERIFICATION_TTL_MS)
+  user.emailVerificationLastSentAt = now
+  clearOtp(user, 'emailVerification')
+  return token
+}
+
+function clearEmailVerificationToken(user) {
+  user.emailVerificationTokenHash = undefined
+  user.emailVerificationTokenExpiresAt = undefined
+}
+
+function createEmailVerificationUrl(token, email) {
+  const url = new URL('/', process.env.CLIENT_URL || 'http://localhost:5173')
+  url.hash = new URLSearchParams([
+    ['verify-email', token],
+    ['email', email],
+  ]).toString()
+  return url.toString()
 }
 
 function clearOtp(user, flow) {
@@ -158,16 +187,10 @@ async function register(req, res, next) {
       return res.status(400).json({ message: validationError })
     }
 
-    if (!isMailConfigured()) {
-      return res.status(503).json({
-        message: 'Email verification is unavailable because SMTP is not configured in backend/.env.',
-      })
-    }
-
     const existingUser = await User.findOne({ email }).select('+emailVerificationLastSentAt')
     if (existingUser && existingUser.emailVerified === false) {
       return res.status(409).json({
-        message: 'This account is awaiting email verification. Sign in with its email to verify or resend the code.',
+        message: 'This account is awaiting email verification. Sign in with its email to resend the verification link.',
         verificationRequired: true,
         email,
         retryAfterSeconds: resendWaitSeconds(existingUser.emailVerificationLastSentAt),
@@ -175,6 +198,13 @@ async function register(req, res, next) {
     }
     if (existingUser) {
       return res.status(409).json({ message: 'An account with this email already exists.' })
+    }
+
+    const mailConfigurationIssues = mailer.getMailConfigurationIssues()
+    if (mailConfigurationIssues.length) {
+      return res.status(503).json({
+        message: `Email verification is unavailable. Configure valid SMTP settings in backend/.env: ${mailConfigurationIssues.join(', ')}.`,
+      })
     }
 
     const passwordHash = await bcrypt.hash(password, 12)
@@ -185,15 +215,19 @@ async function register(req, res, next) {
       passwordHash,
       emailVerified: false,
     })
-    const otp = issueOtp(user, 'emailVerification')
+    const verificationToken = issueEmailVerificationToken(user)
     await user.save()
 
     try {
-      await sendOtpEmail(user.email, otp, otpFields.emailVerification.purpose)
+      await mailer.sendVerificationEmail(
+        user.email,
+        user.name,
+        createEmailVerificationUrl(verificationToken, user.email),
+      )
     } catch (error) {
-      console.error('Unable to send email verification code:', error.message)
+      console.error('Unable to send email verification link:', error.code || error.name || 'SMTP error')
       return res.status(503).json({
-        message: 'Your account was created, but the verification code could not be emailed. Check SMTP settings and resend the code.',
+        message: 'Your account was created, but the verification email could not be sent. Check the Gmail SMTP settings and resend the link.',
         verificationRequired: true,
         email,
         retryAfterSeconds: resendWaitSeconds(user.emailVerificationLastSentAt),
@@ -203,7 +237,7 @@ async function register(req, res, next) {
     res.status(202).json({
       verificationRequired: true,
       email,
-      message: 'A verification code has been sent to your email address.',
+      message: 'Verification email sent successfully! Check your inbox for the secure link.',
     })
   } catch (error) {
     if (error.code === 11000) {
@@ -249,40 +283,46 @@ async function resendEmailVerification(req, res, next) {
     if (!validateEmail(email)) {
       return res.status(400).json({ message: 'Enter a valid email address.' })
     }
-    if (!isMailConfigured()) {
+    const mailConfigurationIssues = mailer.getMailConfigurationIssues()
+    if (mailConfigurationIssues.length) {
       return res.status(503).json({
-        message: 'Email verification is unavailable because SMTP is not configured in backend/.env.',
+        message: `Email verification is unavailable. Configure valid SMTP settings in backend/.env: ${mailConfigurationIssues.join(', ')}.`,
       })
     }
 
-    const user = await User.findOne({ email }).select('+emailVerificationOtpHash +emailVerificationOtpExpiresAt +emailVerificationOtpAttempts +emailVerificationLastSentAt')
+    const user = await User.findOne({ email })
+      .select('+emailVerificationTokenHash +emailVerificationTokenExpiresAt +emailVerificationLastSentAt')
     if (!user || user.emailVerified !== false) {
       return res.json({
-        message: 'If an unverified account exists for that email, a verification code has been sent.',
+        message: 'If an unverified account exists for that email, a verification link has been sent.',
       })
     }
 
     const retryAfterSeconds = resendWaitSeconds(user.emailVerificationLastSentAt)
     if (retryAfterSeconds) {
       return res.status(429).json({
-        message: `Please wait ${retryAfterSeconds} seconds before requesting another code.`,
+        message: `Please wait ${retryAfterSeconds} seconds before requesting another verification link.`,
         retryAfterSeconds,
       })
     }
 
-    const otp = issueOtp(user, 'emailVerification')
+    const verificationToken = issueEmailVerificationToken(user)
     await user.save()
     try {
-      await sendOtpEmail(user.email, otp, otpFields.emailVerification.purpose)
+      await mailer.sendVerificationEmail(
+        user.email,
+        user.name,
+        createEmailVerificationUrl(verificationToken, user.email),
+      )
     } catch (error) {
-      console.error('Unable to resend email verification code:', error.message)
+      console.error('Unable to resend email verification link:', error.code || error.name || 'SMTP error')
       return res.status(503).json({
-        message: 'We could not send the verification code. Check SMTP settings and try again.',
+        message: 'We could not send the verification link. Check Gmail SMTP settings and try again.',
         retryAfterSeconds: resendWaitSeconds(user.emailVerificationLastSentAt),
       })
     }
     res.json({
-      message: 'A new verification code has been sent to your email address.',
+      message: 'If an unverified account exists for that email, a new verification link has been sent.',
     })
   } catch (error) {
     next(error)
@@ -291,6 +331,42 @@ async function resendEmailVerification(req, res, next) {
 
 async function verifyEmail(req, res, next) {
   try {
+    const body = req.body || {}
+    const hasVerificationToken = Object.prototype.hasOwnProperty.call(body, 'token')
+    const token = typeof body.token === 'string' ? body.token.trim() : ''
+    if (hasVerificationToken) {
+      if (!/^[a-f\d]{64}$/i.test(token)) {
+        return res.status(400).json({ message: 'This verification link is invalid or expired. Request a new link.' })
+      }
+
+      const user = await User.findOne({
+        emailVerificationTokenHash: hashVerificationToken(token),
+      }).select('+emailVerificationTokenHash +emailVerificationTokenExpiresAt')
+      if (!user) {
+        return res.status(400).json({ message: 'This verification link is invalid, expired, or already used. Request a new link.' })
+      }
+      if (user.emailVerified !== false) {
+        clearEmailVerificationToken(user)
+        await user.save()
+        return res.json({ emailVerified: true, message: 'This email address is already verified. You can sign in.' })
+      }
+      if (!user.emailVerificationTokenExpiresAt
+        || user.emailVerificationTokenExpiresAt.getTime() <= Date.now()) {
+        clearEmailVerificationToken(user)
+        await user.save()
+        return res.status(400).json({ message: 'This verification link has expired. Request a new link.' })
+      }
+
+      user.emailVerified = true
+      clearEmailVerificationToken(user)
+      clearOtp(user, 'emailVerification')
+      await user.save()
+      return res.json({
+        emailVerified: true,
+        message: 'Your email has been verified. You can now sign in.',
+      })
+    }
+
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
     const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : ''
     if (!validateEmail(email) || !/^\d{6}$/.test(otp)) {
@@ -306,6 +382,7 @@ async function verifyEmail(req, res, next) {
     if (otpError) return res.status(otpError.status).json({ message: otpError.message })
 
     user.emailVerified = true
+    clearEmailVerificationToken(user)
     clearOtp(user, 'emailVerification')
     await user.save()
     res.json({ token: createToken(user._id, user.tokenVersion), user: publicUser(user) })
@@ -425,9 +502,10 @@ async function requestPasswordReset(req, res, next) {
     if (!validateEmail(email)) {
       return res.status(400).json({ message: 'Enter a valid email address.' })
     }
-    if (!isMailConfigured()) {
+    const mailConfigurationIssues = mailer.getMailConfigurationIssues()
+    if (mailConfigurationIssues.length) {
       return res.status(503).json({
-        message: 'Password reset is unavailable because email delivery is not configured. Configure SMTP settings in backend/.env.',
+        message: `Password reset is unavailable. Configure valid SMTP settings in backend/.env: ${mailConfigurationIssues.join(', ')}.`,
       })
     }
 
@@ -445,9 +523,9 @@ async function requestPasswordReset(req, res, next) {
       const otp = issueOtp(user, 'passwordReset')
       await user.save()
       try {
-        await sendOtpEmail(user.email, otp, otpFields.passwordReset.purpose)
+        await mailer.sendOtpEmail(user.email, otp, otpFields.passwordReset.purpose)
       } catch (error) {
-        console.error('Unable to send password reset code:', error.message)
+        console.error('Unable to send password reset code:', error.code || error.name || 'SMTP error')
         return res.status(503).json({ message: 'We could not send the reset code. Check SMTP settings and try again.' })
       }
     }
@@ -556,8 +634,11 @@ module.exports = {
   normalizePhone,
   validateRegistrationInput,
   generateOtp,
+  generateVerificationToken,
   hashOtp,
+  hashVerificationToken,
   issueOtp,
+  issueEmailVerificationToken,
   otpMatches,
   resendWaitSeconds,
 }

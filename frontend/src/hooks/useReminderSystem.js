@@ -4,36 +4,17 @@ import {
   fetchReminderEvents,
   updateReminderEvent,
 } from '../services/api.js'
+import { getZonedParts, reminderTimeZone } from '../utils/reminderTime.js'
 
 const daysToSchedule = 7
 const historyDays = 30
 const occurrenceBatchSize = 500
-const reminderTimeZone = 'Asia/Kolkata'
+const immediateReminderGraceMs = 2 * 60 * 1000
 const defaultPreferences = { soundEnabled: false, tone: 'soft-chime', volume: 0.65 }
 
 function getPermission() {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
   return window.Notification.permission
-}
-
-function getZonedParts(date, timeZone = reminderTimeZone) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date)
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
-  return {
-    year: Number(values.year),
-    month: Number(values.month),
-    day: Number(values.day),
-    date: `${values.year}-${values.month}-${values.day}`,
-    time: `${values.hour}:${values.minute}`,
-  }
 }
 
 function localDateValue(date) {
@@ -73,7 +54,10 @@ function reminderWasAddedAfterItsTime(reminder, localDate) {
   const createdAt = new Date(reminder.createdAt)
   if (Number.isNaN(createdAt.getTime())) return false
   const createdParts = getZonedParts(createdAt)
-  return createdParts.date === localDate && reminder.time < createdParts.time
+  if (createdParts.date !== localDate) return false
+
+  const scheduledAt = dateAtTimeInZone(localDate, reminder.time)
+  return createdAt.getTime() - scheduledAt.getTime() > immediateReminderGraceMs
 }
 
 function buildOccurrences(medicines, now) {
@@ -216,7 +200,12 @@ function useReminderSystem(medicines, userId, token) {
 
       notificationKeys.current.add(eventNotificationKey)
       const title = `Time to take ${event.medicine.name}`
-      const scheduledTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+      const scheduledTime = new Intl.DateTimeFormat('en-IN', {
+        timeZone: reminderTimeZone,
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      })
         .format(new Date(event.scheduledAt))
       const options = {
         body: `${event.medicine.dosage} · Scheduled for ${scheduledTime}`,
@@ -324,8 +313,8 @@ function useReminderSystem(medicines, userId, token) {
     setPermission(nextPermission)
   }, [])
 
-  const updateEvent = useCallback(async (eventId, action) => {
-    const updatedEvent = await updateReminderEvent(token, eventId, action)
+  const updateEvent = useCallback(async (eventId, action, snoozeMinutes) => {
+    const updatedEvent = await updateReminderEvent(token, eventId, action, snoozeMinutes)
     setEventState((current) => current.userId === userId
       ? {
           ...current,

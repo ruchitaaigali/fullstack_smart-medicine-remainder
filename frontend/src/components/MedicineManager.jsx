@@ -26,6 +26,7 @@ function MedicineManager({
   medicines,
   loading,
   onAdd,
+  onAddReminderTime,
   onDelete,
   onToggleReminder,
   showForm,
@@ -37,6 +38,8 @@ function MedicineManager({
 }) {
   const [busyMedicineId, setBusyMedicineId] = useState('')
   const [formError, setFormError] = useState('')
+  const [addingTimeMedicineId, setAddingTimeMedicineId] = useState('')
+  const [newReminderTime, setNewReminderTime] = useState('')
 
   async function saveMedicine(values) {
     setFormError('')
@@ -71,6 +74,21 @@ function MedicineManager({
     setBusyMedicineId(medicine.id)
     try {
       await onToggleReminder(medicine.id, enabled)
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setBusyMedicineId('')
+    }
+  }
+
+  async function addReminderTime(event, medicine) {
+    event.preventDefault()
+    setBusyMedicineId(medicine.id)
+    setFormError('')
+    try {
+      await onAddReminderTime(medicine.id, newReminderTime)
+      setAddingTimeMedicineId('')
+      setNewReminderTime('')
     } catch (error) {
       setFormError(error.message)
     } finally {
@@ -153,6 +171,34 @@ function MedicineManager({
                       <span className={`reminder-time-chip${reminder.enabled ? '' : ' muted'}`} key={reminder.id}>{reminder.time}</span>
                     ))}
                   </div>
+                  {medicine.reminders.length < 6 && (
+                    addingTimeMedicineId === medicine.id ? (
+                      <form className="add-reminder-time-form" onSubmit={(event) => addReminderTime(event, medicine)}>
+                        <input
+                          aria-label={`New reminder time for ${medicine.name}`}
+                          onChange={(event) => setNewReminderTime(event.target.value)}
+                          required
+                          type="time"
+                          value={newReminderTime}
+                        />
+                        <button className="add-reminder-time-save" disabled={busyMedicineId === medicine.id} type="submit">
+                          {busyMedicineId === medicine.id ? 'Saving…' : 'Save time'}
+                        </button>
+                        <button
+                          className="add-reminder-time-cancel"
+                          onClick={() => { setAddingTimeMedicineId(''); setNewReminderTime('') }}
+                          type="button"
+                        >Cancel</button>
+                      </form>
+                    ) : (
+                      <button
+                        className="add-reminder-time-trigger"
+                        disabled={busyMedicineId === medicine.id}
+                        onClick={() => { setFormError(''); setNewReminderTime(''); setAddingTimeMedicineId(medicine.id) }}
+                        type="button"
+                      >+ Add reminder time</button>
+                    )
+                  )}
                   <div className="medicine-date-row">
                     <span>From {formatDate(medicine.startDate)}</span>
                     {medicine.endDate && <span>Until {formatDate(medicine.endDate)}</span>}

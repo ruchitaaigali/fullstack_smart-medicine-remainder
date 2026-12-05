@@ -1538,6 +1538,61 @@
   text-decoration: line-through;
 }
 
+.add-reminder-time-trigger {
+  margin-top: 8px;
+  padding: 0;
+  color: #715bc2;
+  background: transparent;
+  border: 0;
+  font-size: 8px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.add-reminder-time-trigger:disabled {
+  cursor: wait;
+  opacity: .5;
+}
+
+.add-reminder-time-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.add-reminder-time-form input {
+  min-height: 28px;
+  padding: 3px 6px;
+  color: #55536b;
+  background: #fff;
+  border: 1px solid #e6e3f0;
+  border-radius: 6px;
+  font-size: 9px;
+}
+
+.add-reminder-time-save,
+.add-reminder-time-cancel {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.add-reminder-time-save {
+  color: #fff;
+  background: #715bc2;
+  border: 1px solid #715bc2;
+}
+
+.add-reminder-time-cancel {
+  color: #77758d;
+  background: #fff;
+  border: 1px solid #e6e3f0;
+}
+
 .medicine-date-row {
   display: flex;
   flex-wrap: wrap;

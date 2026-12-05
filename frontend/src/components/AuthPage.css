@@ -411,89 +411,6 @@
   font-weight: 700;
 }
 
-.google-auth {
-  display: grid;
-  gap: 12px;
-  margin: 18px 0 19px;
-}
-
-.google-button-container {
-  display: flex;
-  width: 100%;
-  min-height: 40px;
-  justify-content: center;
-  overflow: hidden;
-}
-
-.google-button-container > div {
-  max-width: 100%;
-}
-
-.google-fallback-button {
-  display: grid;
-  width: 100%;
-  min-height: 44px;
-  grid-template-columns: 24px 1fr 24px;
-  align-items: center;
-  padding: 0 12px;
-  color: #1f1f1f;
-  background: #fff;
-  border: 1px solid #747775;
-  border-radius: 6px;
-  font-family: Roboto, Arial, sans-serif;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background .16s ease, box-shadow .16s ease;
-}
-
-.google-fallback-button:hover {
-  background: #f8faff;
-  box-shadow: 0 1px 3px rgba(60, 64, 67, .28);
-}
-
-.google-fallback-button:focus-visible {
-  outline: 3px solid rgba(66, 133, 244, .28);
-  outline-offset: 2px;
-}
-
-.google-fallback-button svg {
-  width: 18px;
-  height: 18px;
-}
-
-.google-fallback-button span {
-  text-align: center;
-}
-
-.google-config-message {
-  margin: 0;
-  padding: 10px 12px;
-  color: #718198;
-  background: #f5f8fb;
-  border: 1px solid #e8eef4;
-  border-radius: 10px;
-  font-size: 10px;
-  line-height: 1.5;
-  text-align: center;
-}
-
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: #a0abba;
-  font-size: 9px;
-}
-
-.auth-divider::before,
-.auth-divider::after {
-  height: 1px;
-  flex: 1;
-  content: '';
-  background: #e9eef3;
-}
-
 .auth-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -714,8 +631,7 @@
 .auth-submit:focus-visible,
 .auth-switch-copy button:focus-visible,
 .auth-text-button:focus-visible,
-.auth-password-toggle:focus-visible,
-.google-fallback-button:focus-visible {
+.auth-password-toggle:focus-visible {
   outline: 3px solid rgba(70, 159, 174, .3);
   outline-offset: 3px;
 }

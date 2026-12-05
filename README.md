@@ -31,10 +31,12 @@ Email verification and password reset require SMTP. For Gmail, enable 2-Step Ver
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_SECURE=false
-SMTP_USER=your-address@gmail.com
-SMTP_PASSWORD=your-16-character-app-password
-MAIL_FROM=your-address@gmail.com
+SMTP_USER=your_gmail_address@gmail.com
+SMTP_PASS=your_google_app_password
+EMAIL_FROM=your_gmail_address@gmail.com
 ```
+
+Keep the Gmail App Password private and do not add it to frontend files or commit it. The API checks the SMTP configuration at startup with Nodemailer `verify()` and reports missing setting names without printing secret values. Verification links expire after 24 hours and can only be used once; resend requests have a 30-second cooldown.
 
 Google sign-in setup:
 
@@ -64,42 +66,31 @@ MONGODB_URI=mongodb://127.0.0.1:27017/smart-medicine-reminder
 
 Database-backed features need a running MongoDB server and a successful connection. For MongoDB Atlas, add this machine's IP address under **Network Access** in Atlas. The API remains available if MongoDB cannot connect, but account and medicine requests return a service-unavailable error until the database connection succeeds.
 
-### 2. Start the API
+### 2. Start the API and React app
 
-Open a terminal in the project root:
+From the project root, install the root development tool once and start both servers in one terminal:
 
 ```powershell
-cd backend
+npm install
 npm run dev
 ```
 
-The API listens at `http://localhost:5000`. Check `http://localhost:5000/api/health` to see API and database status.
+The API listens at `http://localhost:5000` and Vite prints the frontend URL (normally `http://localhost:5173`). Vite proxies `/api` requests to Express. Keep this terminal open while using the app. If Vite is already running in another terminal, its duplicate-start warning is harmless: the API will still start, and the existing Vite server will use it.
 
-To check it in Postman, create a `GET` request for `http://localhost:5000/api/health` and select **Send**. The JSON response reports the API status and whether MongoDB is connected or still needs configuration.
-
-### 3. Start the React app
-
-Open a second terminal in the project root:
-
-```powershell
-cd frontend
-npm run dev
-```
-
-Open the local URL printed by Vite (normally `http://localhost:5173`). Vite proxies `/api` requests to the Express server.
+Check `http://localhost:5000/api/health` to see API and database status. To check it in Postman, create a `GET` request for that URL and select **Send**. The JSON response reports the API status and whether MongoDB is connected or still needs configuration.
 
 ### 4. Test authentication
 
 Use Postman with `Content-Type: application/json`:
 
-1. `POST http://localhost:5000/api/auth/register` with `{"name":"Ruchi Sharma","email":"you@example.com","phone":"+919876543210","password":"a-strong-password","confirmPassword":"a-strong-password"}`. The API returns `202` and emails a six-digit code.
-2. `POST http://localhost:5000/api/auth/email/verify` with `{"email":"you@example.com","otp":"123456"}`. The response includes a session `token` when the code is valid. Codes expire in five minutes; resend is available at `POST /api/auth/email/verification/resend` and is limited to once every 30 seconds.
+1. `POST http://localhost:5000/api/auth/register` with `{"name":"Ruchi Sharma","email":"you@example.com","phone":"+919876543210","password":"a-strong-password","confirmPassword":"a-strong-password"}`. The API returns `202` and emails a secure verification link.
+2. Open the link in the email. The frontend submits its token to `POST http://localhost:5000/api/auth/verify-email` with `{"token":"<verificationToken>"}`. The token is stored only as a hash, expires after 24 hours, and is consumed on success. Resend with `POST /api/auth/resend-verification` and `{"email":"you@example.com"}`; requests are limited by rate limiting and a 30-second per-account cooldown.
 3. `POST http://localhost:5000/api/auth/login` with `{"email":"you@example.com","password":"a-strong-password"}`. Unverified accounts are denied. Use the returned token as a Bearer token for protected endpoints.
 4. To reset a password, call `POST /api/auth/password/forgot` with `{"email":"you@example.com"}`, verify the emailed code using `POST /api/auth/password/verify` with `{"email":"you@example.com","otp":"123456"}`, then call `POST /api/auth/password/reset` with `{"token":"<resetToken>","password":"a-new-strong-password","confirmPassword":"a-new-strong-password"}`.
 5. Test Google sign-in using the official button in the frontend. It obtains a short-lived Google credential which the app sends to `POST /api/auth/google`; the backend verifies the signature and audience against `GOOGLE_CLIENT_ID`. Do not save or share live Google credentials in a Postman collection.
 6. Without Google OAuth credentials, set `MOCK_GOOGLE_AUTH=true` in `backend/.env`, restart the API, and click the local demo sign-in button. It uses `mock-google-local@example.test`; the backend ignores any client-supplied identity and returns a normal app JWT only outside production.
 
-OTP send endpoints are limited to five requests per IP every 15 minutes; OTP verification endpoints are limited to ten attempts per IP every 15 minutes, with a five-attempt limit per code. These limits use the process-local memory store and reset when the backend restarts.
+Registration, resend, and password-reset requests are limited to five per IP every 15 minutes. Verification and password-reset-code attempts are limited to ten per IP every 15 minutes; password-reset codes also allow at most five incorrect attempts. These limits use the process-local memory store and reset when the backend restarts.
 
 Create an account in the app, then add medicines from **My medicines**. Use **Enable alarm sound** on the dashboard or due popup to unlock sound in the browser; it is off until enabled. In **Reminders**, choose a tone and volume, and enable browser notifications.
 
@@ -109,7 +100,7 @@ Browser notifications require permission. Delivery in a background tab depends o
 
 ## API endpoints
 
-- `POST /api/auth/register`, `POST /api/auth/email/verify`, and `POST /api/auth/email/verification/resend` — create and verify an email/password account.
+- `POST /api/auth/register`, `POST /api/auth/verify-email`, and `POST /api/auth/resend-verification` — create and verify an email/password account.
 - `POST /api/auth/login` and `POST /api/auth/google` — sign in using email/password or a Google Identity Services credential.
 - `POST /api/auth/google/mock` — local development-only demo sign-in; disabled in production.
 - `POST /api/auth/password/forgot`, `POST /api/auth/password/verify`, and `POST /api/auth/password/reset` — request a password-reset code, verify it, and set a new password. Previously issued reset links remain valid until they expire.

@@ -5,6 +5,7 @@ const ReminderEvent = require('../models/ReminderEvent')
 const {
   isValidLocalDate,
   removeOrphanedEvents,
+  updateEventStatus,
   validateOccurrence,
   validateOccurrenceRequest,
 } = require('./reminder.controller')
@@ -54,13 +55,17 @@ test('rejects duplicate or invalid reminder occurrence IDs', () => {
     scheduledAt: '2026-12-03T13:00:00.000Z',
   }
 
-  assert.equal(validateOccurrenceRequest({ occurrences: [occurrence], timeZone: 'UTC' }), null)
+  assert.equal(validateOccurrenceRequest({ occurrences: [occurrence], timeZone: 'Asia/Kolkata' }), null)
   assert.match(
-    validateOccurrenceRequest({ occurrences: [occurrence, occurrence], timeZone: 'UTC' }),
+    validateOccurrenceRequest({ occurrences: [occurrence], timeZone: 'UTC' }),
+    /must use Asia\/Kolkata/,
+  )
+  assert.match(
+    validateOccurrenceRequest({ occurrences: [occurrence, occurrence], timeZone: 'Asia/Kolkata' }),
     /once per local date/,
   )
   assert.match(
-    validateOccurrenceRequest({ occurrences: [{ ...occurrence, reminderId: 'invalid' }], timeZone: 'UTC' }),
+    validateOccurrenceRequest({ occurrences: [{ ...occurrence, reminderId: 'invalid' }], timeZone: 'Asia/Kolkata' }),
     /invalid reminder ID/,
   )
   assert.match(
@@ -91,4 +96,63 @@ test('removes legacy reminder events whose medicine reference no longer exists',
 
   assert.deepEqual(activeEvents.map((event) => event._id), [activeId])
   assert.deepEqual(deletionFilter, { _id: { $in: [orphanedId] }, owner: ownerId })
+})
+
+test('snoozes a due reminder for the requested 10 minutes', async () => {
+  const eventId = new mongoose.Types.ObjectId()
+  const reminderId = new mongoose.Types.ObjectId()
+  const medicineId = new mongoose.Types.ObjectId()
+  const ownerId = new mongoose.Types.ObjectId()
+  const originalFindOneAndUpdate = ReminderEvent.findOneAndUpdate
+  let update
+
+  ReminderEvent.findOneAndUpdate = (filter, changes) => {
+    assert.deepEqual(filter, { _id: eventId.toString(), owner: ownerId, status: 'due' })
+    update = changes
+    return {
+      populate: async () => ({
+        _id: eventId,
+        reminder: reminderId,
+        medicine: { _id: medicineId, name: 'Vitamin D', dosage: '1 tablet', type: 'tablet' },
+        localDate: '2026-12-04',
+        timeZone: 'Asia/Kolkata',
+        scheduledAt: new Date('2026-12-04T03:57:00.000Z'),
+        nextDueAt: changes.$set.nextDueAt,
+        status: 'snoozed',
+        resolution: null,
+        snoozeCount: 1,
+        resolvedAt: null,
+      }),
+    }
+  }
+
+  const response = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code
+      return this
+    },
+    json(body) {
+      this.body = body
+      return this
+    },
+  }
+  const before = Date.now()
+
+  try {
+    await updateEventStatus({
+      params: { id: eventId.toString() },
+      body: { action: 'snooze', snoozeMinutes: 10 },
+      user: { _id: ownerId },
+    }, response)
+  } finally {
+    ReminderEvent.findOneAndUpdate = originalFindOneAndUpdate
+  }
+
+  assert.equal(update.$set.status, 'snoozed')
+  assert.ok(update.$set.nextDueAt.getTime() - before >= 10 * 60 * 1000)
+  assert.ok(update.$set.nextDueAt.getTime() - before < 10 * 60 * 1000 + 100)
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.body.event.status, 'snoozed')
 })

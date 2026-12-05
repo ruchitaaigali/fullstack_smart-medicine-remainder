@@ -53,12 +53,12 @@ export async function mockGoogleSignIn() {
   return request('/auth/google/mock', { method: 'POST', body: {} })
 }
 
-export async function verifyEmailOtp(values) {
-  return request('/auth/email/verify', { method: 'POST', body: values })
+export async function verifyEmailToken(values) {
+  return request('/auth/verify-email', { method: 'POST', body: values })
 }
 
 export async function resendEmailVerification(values) {
-  return request('/auth/email/verification/resend', { method: 'POST', body: values })
+  return request('/auth/resend-verification', { method: 'POST', body: values })
 }
 
 export async function requestPasswordReset(values) {
@@ -91,6 +91,24 @@ export async function createMedicine(token, values) {
   return data.medicine
 }
 
+export async function updateMedicine(token, id, values) {
+  const data = await request(`/medicines/${encodeURIComponent(id)}`, {
+    token,
+    method: 'PUT',
+    body: values,
+  })
+  return data.medicine
+}
+
+export async function createMedicineReminder(token, medicineId, time) {
+  const data = await request(`/medicines/${encodeURIComponent(medicineId)}/reminders`, {
+    token,
+    method: 'POST',
+    body: { time },
+  })
+  return data.reminder
+}
+
 export async function removeMedicine(token, id) {
   return request(`/medicines/${encodeURIComponent(id)}`, { token, method: 'DELETE' })
 }
@@ -118,11 +136,11 @@ export async function fetchReminderEvents(token, from, to) {
   return data.events
 }
 
-export async function updateReminderEvent(token, id, action) {
+export async function updateReminderEvent(token, id, action, snoozeMinutes) {
   const data = await request(`/reminders/${encodeURIComponent(id)}/status`, {
     token,
     method: 'PATCH',
-    body: { action },
+    body: { action, snoozeMinutes },
   })
   return data.event
 }

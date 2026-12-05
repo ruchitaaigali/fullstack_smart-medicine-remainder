@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import Icon from './Icon.jsx'
+import { reminderTimeZone } from '../utils/reminderTime.js'
 import './ReminderAlert.css'
 
 function formatScheduledTime(value) {
-  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: reminderTimeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })
     .format(new Date(value))
 }
 
@@ -18,10 +24,10 @@ function ReminderAlert({ events, onAction, actionError, audioError, soundEnabled
 
   if (!events.length) return null
 
-  async function handleAction(event, action) {
+  async function handleAction(event, action, snoozeMinutes) {
     setBusyEventId(event.id)
     try {
-      const succeeded = await onAction(event, action)
+      const succeeded = await onAction(event, action, snoozeMinutes)
       if (succeeded && action === 'taken') {
         setCelebratingEventId(event.id)
         if (celebrationTimer.current) window.clearTimeout(celebrationTimer.current)
@@ -64,8 +70,11 @@ function ReminderAlert({ events, onAction, actionError, audioError, soundEnabled
                 <button className="reminder-taken-button" disabled={busyEventId === event.id} onClick={() => handleAction(event, 'taken')} type="button">
                   <Icon name="check" size={16} /> Taken
                 </button>
-                <button className="reminder-snooze-button" disabled={busyEventId === event.id} onClick={() => handleAction(event, 'snooze')} type="button">
+                <button className="reminder-snooze-button" disabled={busyEventId === event.id} onClick={() => handleAction(event, 'snooze', 5)} type="button">
                   <Icon name="clock" size={16} /> Snooze 5 min
+                </button>
+                <button className="reminder-snooze-button" disabled={busyEventId === event.id} onClick={() => handleAction(event, 'snooze', 10)} type="button">
+                  <Icon name="clock" size={16} /> Snooze 10 min
                 </button>
                 <button className="reminder-skip-button" disabled={busyEventId === event.id} onClick={() => handleAction(event, 'skip')} type="button">Skip</button>
               </div>

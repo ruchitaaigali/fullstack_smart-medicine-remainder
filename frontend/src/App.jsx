@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import AuthPage from './components/AuthPage.jsx'
 import Icon from './components/Icon.jsx'
 import MedicineManager from './components/MedicineManager.jsx'
@@ -6,13 +6,16 @@ import ReminderAlert from './components/ReminderAlert.jsx'
 import ReminderCenter from './components/ReminderCenter.jsx'
 import useReminderAudio from './hooks/useReminderAudio.js'
 import useReminderSystem from './hooks/useReminderSystem.js'
+import { getReminderAlertKey, getUnseenReminderAlertKeys } from './utils/reminderAlerts.js'
 import {
   createMedicine,
+  createMedicineReminder,
   fetchCurrentUser,
   fetchHealth,
   fetchMedicines,
   logoutAccount,
   removeMedicine,
+  updateMedicine as updateMedicineRecord,
   updateMedicineReminder,
 } from './services/api.js'
 import './App.css'
@@ -30,7 +33,9 @@ const navigation = [
 ]
 
 function getStoredToken() {
-  if (new URLSearchParams(window.location.search).has('resetToken')) {
+  const search = new URLSearchParams(window.location.search)
+  const hash = new URLSearchParams(window.location.hash.slice(1))
+  if (search.has('resetToken') || hash.has('verify-email')) {
     clearStoredToken()
     return ''
   }
@@ -253,8 +258,17 @@ function App() {
   const [showMedicineForm, setShowMedicineForm] = useState(false)
   const userId = user?.id
   const reminderSystem = useReminderSystem(medicines, userId, token)
-  const dueEvents = reminderSystem.events.filter((event) => event.status === 'due')
-  const dueEventKey = dueEvents.map((event) => event.id).sort().join(',')
+  const dueEvents = useMemo(
+    () => reminderSystem.events.filter((event) => event.status === 'due'),
+    [reminderSystem.events],
+  )
+  const dueEventKey = dueEvents.map((event) => `${event.id}:${event.snoozeCount}`).sort().join(',')
+  const [visibleAlertState, setVisibleAlertState] = useState({ userId: null, keys: [] })
+  const seenAlertKeys = useRef(new Set())
+  const visibleAlertKeys = visibleAlertState.userId === userId ? visibleAlertState.keys : []
+  const visibleDueEvents = dueEvents.filter((event) => (
+    visibleAlertKeys.includes(getReminderAlertKey(userId, event))
+  ))
   const reminderAudio = useReminderAudio(
     reminderSystem.preferences,
     dueEvents.length > 0 && !alarmMuted,
@@ -262,17 +276,65 @@ function App() {
   )
 
   useEffect(() => {
+    if (!userId) {
+      setVisibleAlertState({ userId: null, keys: [] })
+      return
+    }
+
+    const currentKeys = dueEvents.map((event) => getReminderAlertKey(userId, event))
+    const { keys, error } = getUnseenReminderAlertKeys(
+      dueEvents,
+      userId,
+      window.localStorage,
+      seenAlertKeys.current,
+    )
+    setVisibleAlertState((current) => {
+      const nextKeys = [
+        ...(current.userId === userId ? current.keys.filter((key) => currentKeys.includes(key)) : []),
+        ...keys,
+      ]
+      if (
+        current.userId === userId
+        && current.keys.length === nextKeys.length
+        && current.keys.every((key, index) => key === nextKeys[index])
+      ) {
+        return current
+      }
+      return { userId, keys: nextKeys }
+    })
+    if (error) {
+      setReminderActionError(`Reminder alert history could not be saved in this browser: ${error}`)
+    }
+  }, [dueEvents, userId])
+
+  useEffect(() => {
     let active = true
+    let retryTimer
+    let retryDelay = 5000
 
-    fetchHealth()
-      .then((result) => {
-        if (active) setHealth({ ...result, status: 'online' })
-      })
-      .catch((error) => {
-        if (active) setHealth({ status: 'offline', message: error.message })
-      })
+    async function checkHealth() {
+      try {
+        const result = await fetchHealth()
+        if (active) {
+          setHealth({ ...result, status: 'online' })
+          retryDelay = 30000
+        }
+      } catch (error) {
+        if (active) {
+          setHealth({ status: 'offline', message: error.message })
+          retryDelay = 5000
+        }
+      } finally {
+        if (active) retryTimer = window.setTimeout(checkHealth, retryDelay)
+      }
+    }
 
-    return () => { active = false }
+    checkHealth()
+
+    return () => {
+      active = false
+      window.clearTimeout(retryTimer)
+    }
   }, [])
 
   useEffect(() => {
@@ -359,12 +421,12 @@ function App() {
     }
   }
 
-  async function handleReminderAction(event, action) {
+  async function handleReminderAction(event, action, snoozeMinutes) {
     reminderAudio.stopNow()
     setAlarmMuted(true)
     setReminderActionError('')
     try {
-      await reminderSystem.updateEvent(event.id, action)
+      await reminderSystem.updateEvent(event.id, action, snoozeMinutes)
       return true
     } catch (error) {
       setReminderActionError(error.message)
@@ -401,6 +463,22 @@ function App() {
   async function addMedicine(values) {
     const medicine = await createMedicine(token, values)
     setMedicines((current) => [medicine, ...current])
+    return medicine
+  }
+
+  async function editMedicine(id, values) {
+    const medicine = await updateMedicineRecord(token, id, values)
+    setMedicines((current) => current.map((item) => (item.id === id ? medicine : item)))
+    return medicine
+  }
+
+  async function addMedicineReminder(medicineId, time) {
+    const reminder = await createMedicineReminder(token, medicineId, time)
+    setMedicines((current) => current.map((medicine) => (
+      medicine.id === medicineId
+        ? { ...medicine, reminders: [...medicine.reminders, reminder].sort((left, right) => left.time.localeCompare(right.time)) }
+        : medicine
+    )))
   }
 
   async function deleteMedicine(id) {
@@ -507,7 +585,12 @@ function App() {
           ) : view === 'reminders' ? (
             <ReminderCenter
               medicines={medicines}
+              loading={medicinesLoading}
               events={reminderSystem.events}
+              onAddMedicine={addMedicine}
+              onUpdateMedicine={editMedicine}
+              onDeleteMedicine={deleteMedicine}
+              onToggleMedicineReminder={toggleMedicineReminder}
               permission={reminderSystem.permission}
               onEnableNotifications={reminderSystem.enableNotifications}
               preferences={reminderSystem.preferences}
@@ -523,6 +606,7 @@ function App() {
               medicines={medicines}
               loading={medicinesLoading}
               onAdd={addMedicine}
+              onAddReminderTime={addMedicineReminder}
               onDelete={deleteMedicine}
               onToggleReminder={toggleMedicineReminder}
               showForm={showMedicineForm}
@@ -536,7 +620,7 @@ function App() {
         </div>
       </main>
       <ReminderAlert
-        events={dueEvents}
+        events={visibleDueEvents}
         onAction={handleReminderAction}
         actionError={reminderActionError}
         audioError={reminderAudio.error}
